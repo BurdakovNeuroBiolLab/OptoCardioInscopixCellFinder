@@ -88,7 +88,9 @@ ALL_STEPS = ["pp", "bp", "mc", "dff", "cells", "events", "accept", "export"]
 
 
 # ----------------------------------------------------------------------------------------
-# Parameters (defaults = IDPS 1.9.x GUI defaults unless noted)
+# Parameters. Defaults reproduce the lab's IDPS 1.9 processing of nVista recordings
+# (checked against IDPS output for m945, m949, m954 with the NumPy backend); where they
+# differ from the IDPS GUI defaults, the GUI default is noted.
 # ----------------------------------------------------------------------------------------
 @dataclass
 class Params:
@@ -106,10 +108,10 @@ class Params:
     sf_subtract_global_minimum: bool = True
 
     # Motion correction
-    mc_max_translation: int = 20
-    mc_low_bandpass_cutoff: Optional[float] = None   # None: input is already spatially filtered
-    mc_high_bandpass_cutoff: Optional[float] = None
-    mc_use_mean_projection_reference: bool = True    # else uses reference_frame_index
+    mc_max_translation: int = 10                     # IDPS GUI default 20
+    mc_low_bandpass_cutoff: Optional[float] = 0.008  # None: no band-pass before registration
+    mc_high_bandpass_cutoff: Optional[float] = 0.032
+    mc_use_mean_projection_reference: bool = False   # else uses reference_frame_index (IDPS GUI: True)
     mc_reference_file: str = ""                      # custom reference image (.isxd); overrides both
     mc_reference_segment_index: int = 0
     mc_reference_frame_index: int = 0
@@ -122,15 +124,15 @@ class Params:
     # Cell identification
     method: str = "pca-ica"                      # 'pca-ica' or 'cnmfe'
     # PCA-ICA
-    num_ics: int = 120
+    num_ics: int = 150                           # IDPS GUI default 120
     num_pcs: Optional[int] = None                # None -> round(1.2 * num_ics), as in the GUI
     unmix_type: str = "spatial"
     ica_temporal_weight: float = 0.0
-    max_iterations: int = 100
+    max_iterations: int = 1000                   # IDPS GUI default 100 (ICA needs ~300-800 here)
     convergence_threshold: float = 1e-5
     block_size: int = 1000
     auto_estimate_num_ics: bool = False
-    average_cell_diameter: int = 10
+    average_cell_diameter: int = 6               # IDPS GUI default 10
     # CNMFe
     cell_diameter: int = 7
     min_corr: float = 0.8
@@ -412,10 +414,15 @@ def process_group(inputs: List[str], out_dir: str, name: str, P: Params,
     # 2. Spatial band-pass filter
     src = current
     bp = out_paths(src, out_dir, "BP")
+    # The NumPy filter needs to know the downsampling to put cutoffs on the IDPS scale.
+    sf_extra = ({"spatial_downsample_factor": P.spatial_downsample_factor}
+                if BACKEND == "numpy" and last == "pp" else {})
     filtered = R.step("bp", "spatial filter", bp, [last], "bp" in steps, lambda: isx.spatial_filter(
             input_movie_files=src, output_movie_files=bp,
             low_cutoff=P.sf_low_cutoff, high_cutoff=P.sf_high_cutoff,
-            retain_mean=P.sf_retain_mean, subtract_global_minimum=P.sf_subtract_global_minimum))
+            retain_mean=P.sf_retain_mean, subtract_global_minimum=P.sf_subtract_global_minimum,
+            **sf_extra),
+        extra_params={"impl": getattr(isx, "SPATIAL_FILTER_VERSION", "")})
     if filtered:
         current, last = bp, "bp"
     # Without a spatially filtered movie, motion correction band-passes internally
@@ -603,8 +610,9 @@ def parse_args(argv=None):
     g.add_argument("--sf-low", type=float, default=d.sf_low_cutoff)
     g.add_argument("--sf-high", type=float, default=d.sf_high_cutoff)
     g.add_argument("--max-translation", type=int, default=d.mc_max_translation)
-    g.add_argument("--mc-frame-reference", action="store_true",
-                   help="use the first frame instead of the mean projection as MC reference")
+    g.add_argument("--mc-reference", choices=["frame", "mean"],
+                   default="mean" if d.mc_use_mean_projection_reference else "frame",
+                   help="MC reference: the first frame or the mean projection")
     g.add_argument("--no-mc-crop", action="store_true",
                    help="keep the motion-corrected movie uncropped (padded edges)")
     g.add_argument("--f0-type", choices=["mean", "min"], default=d.f0_type)
@@ -633,7 +641,7 @@ def build_params(a) -> Params:
     P.fix_defective_pixels = not a.no_fix_defective_pixels
     P.sf_low_cutoff, P.sf_high_cutoff = a.sf_low, a.sf_high
     P.mc_max_translation = a.max_translation
-    P.mc_use_mean_projection_reference = not a.mc_frame_reference
+    P.mc_use_mean_projection_reference = a.mc_reference == "mean"
     P.mc_crop = not a.no_mc_crop
     P.f0_type = a.f0_type
     P.method = a.method

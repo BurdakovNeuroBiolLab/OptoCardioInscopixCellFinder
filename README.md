@@ -95,12 +95,28 @@ old PCA-ICA (before traces were the IC time courses) are flagged in red.
   `<name>_celltrace-selection.csv`, does not clash with the `*celltrace.csv`
   the MATLAB scripts look for.
 
-**DF/F baseline floor** (NumPy backend): after the spatial band-pass with
-"subtract global minimum", pixels next to sharp bright edges (e.g. the lens
-border) can get a baseline F0 near 0, and dividing by it amplifies their noise
-so much that PCA-ICA finds only single edge pixels. F0 is therefore kept at or
-above 20% of its median (`DFF_F0_FLOOR_FRAC` in `isxd_numpy.py`); the log
-reports how many pixels this affects.
+**Matching IDPS 1.9** (NumPy backend). The default parameters (`Params` in
+`isx_batch_process.py`, also used by the GUI and CLI) reproduce the lab's IDPS
+processing: on m945, m949 and m954, 19-33 components per recording match an
+IDPS cell (trace r > 0.5, centroid within 10 px), and almost none lie on the
+lens border. Defaults that differ from the IDPS GUI defaults are marked there.
+
+- "Fix defective pixels" is a 3×3 median filter over every pixel, as in IDPS
+  (the PP movie equals IDPS's exactly).
+- "Subtract global minimum" adds one constant (the input movie's mean
+  intensity) to the band-passed movie instead of shifting its minimum to 0.
+  IDPS output also keeps a large baseline (about 1155 on nVista data); with a
+  baseline near 0, dF/F divides by a small, uneven F0 and PCA-ICA finds dim
+  lens-edge pixels instead of cells.
+- Spatial-filter cutoffs are entered as in IDPS (for the full-resolution
+  movie). Internally they are multiplied by 2 × the spatial downsample factor,
+  which reproduces IDPS's filtered movie (r ≈ 0.96 on nVista data). Before this,
+  0.005 at downsampling 2 left the vignetting in and the lens border dominated.
+  Motion-correction band-pass cutoffs are used as given.
+
+**DF/F baseline floor**: F0 is kept at or above 20% of its median
+(`DFF_F0_FLOOR_FRAC` in `isxd_numpy.py`) so pixels with a baseline near 0 do
+not dominate; the log reports how many pixels this affects.
 
 **Cell likelihood and duplicate ROIs** (`cell_quality.py`)
 

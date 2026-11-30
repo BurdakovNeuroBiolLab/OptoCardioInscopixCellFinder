@@ -45,8 +45,13 @@ log = logging.getLogger("isx_batch")
 
 __version__ = "numpy-backend-1.2"
 # Versions that decide what the pipeline recomputes (see StepRecord in isx_batch_process):
-READER_VERSION = "numpy-backend-1.1"   # bump when reading/preprocessing results change: all steps
-DFF_VERSION = "2"                      # bump when dF/F results change: dF/F onwards
+READER_VERSION = "numpy-backend-1.2"   # bump when reading/preprocessing results change: all steps
+                                       # 1.2: defective-pixel fix = 3x3 median on every pixel (as IDPS)
+SPATIAL_FILTER_VERSION = "3"           # bump when spatial-filter results change: filter onwards
+                                       # 2: "subtract global minimum" adds the input mean
+                                       #    (one constant) instead of shifting the min to 0
+                                       # 3: cutoffs on the IDPS scale (x 2 x downsample factor)
+DFF_VERSION = "2"                   # bump when dF/F results change: dF/F onwards
                                        # 2: F0 floor at 20% of the median F0
 PCA_ICA_VERSION = "2"                  # bump when PCA-ICA results change: PCA-ICA onwards
                                        # 2: traces = IC time courses (were image-weighted means)
@@ -385,18 +390,6 @@ def preprocess(input_movie_files, output_movie_files, temporal_downsample_factor
         ch, cw = bottom - top + 1, right - left + 1
         oh, ow = ch // sf, cw // sf
 
-        bad = None
-        if fix_defective_pixels:
-            # Defective (hot/dead) pixels: deviate from their 3x3 median by > 10 noise SDs
-            # in (the median over) the first frames, noise measured within single frames.
-            fr = mov.get_frames(0, min(50, mov.num_times))
-            devs = fr - ndimage.median_filter(fr, size=(1, 3, 3))
-            noise = 1.4826 * np.median(np.abs(devs - np.median(devs))) + 1e-6
-            bad = np.abs(np.median(devs, axis=0)) > 10 * noise
-            log.info("  %s: %d defective pixel(s)", os.path.basename(src), int(bad.sum()))
-            if not bad.any():
-                bad = None
-
         n_out = mov.num_times // tf
         hdr = _derive_header(mov.header, width=ow, height=oh, spatial_factor=sf,
                              crop_tl=(top, left), num_times=n_out, temporal_factor=tf)
@@ -404,9 +397,13 @@ def preprocess(input_movie_files, output_movie_files, temporal_downsample_factor
             step = max(tf, (CHUNK // tf) * tf)
             for s in range(0, n_out * tf, step):
                 fr = mov.get_frames(s, min(s + step, n_out * tf))
-                if bad is not None:
-                    med = ndimage.median_filter(fr, size=(1, 3, 3))
-                    fr[:, bad] = med[:, bad]
+                if fix_defective_pixels:
+                    # IDPS "fix defective pixels" is a 3x3 median filter over every pixel of
+                    # the full frame (reflected edges), not only over detected bad pixels:
+                    # IDPS 1.9 PP movies equal this exactly. Besides hot/dead pixels it
+                    # removes much of the pixel noise (~45% lower SD on nVista data), which
+                    # PCA-ICA needs to separate cells from noise.
+                    fr = ndimage.median_filter(fr, size=(1, 3, 3))
                 fr = fr[:, top:top + oh * sf, left:left + ow * sf]
                 fr = fr.reshape(-1, oh, sf, ow, sf).mean(axis=(2, 4))
                 fr = fr.reshape(-1, tf, oh, ow).mean(axis=1)
@@ -414,24 +411,43 @@ def preprocess(input_movie_files, output_movie_files, temporal_downsample_factor
 
 
 def spatial_filter(input_movie_files, output_movie_files, low_cutoff=0.005, high_cutoff=0.500,
-                   retain_mean=False, subtract_global_minimum=True):
+                   retain_mean=False, subtract_global_minimum=True, spatial_downsample_factor=1):
+    """Spatial band-pass. Cutoffs are given as in IDPS, i.e. for the full-resolution
+    movie; `spatial_downsample_factor` is how much the input was downsampled.
+    Our Gaussian cutoff that reproduces IDPS is IDPS value x 2 x downsample factor
+    (fitted on IDPS 1.9 PP-BP movies: full res, IDPS 0.005 = ours 0.01, r = 0.96;
+    2x downsampled, 0.02, r = 0.96)."""
     ins, outs = _as_list(input_movie_files), _as_list(output_movie_files)
     _check_out(outs)
+    scale = 2.0 * spatial_downsample_factor
+    low_cutoff = low_cutoff * scale if low_cutoff else low_cutoff
+    high_cutoff = high_cutoff * scale if high_cutoff else high_cutoff
     for src, dst in zip(ins, outs):
         mov = IsxdMovie(src)
-        gmin = np.inf
+        gmin, total, count = np.inf, 0.0, 0
         with IsxdWriter(dst, _derive_header(mov.header)) as w:
             for _, fr in mov.chunks():
+                total += float(fr.sum(dtype=np.float64))
+                count += fr.size
                 out = _bandpass(fr, low_cutoff, high_cutoff)
                 if retain_mean:
                     out += fr.mean(axis=(1, 2), keepdims=True)
                 gmin = min(gmin, float(out.min()))
                 w.write(out)
         if subtract_global_minimum:
+            # Make the movie positive with ONE constant for all frames and pixels. Shifting
+            # the minimum to exactly zero (as before) leaves a baseline of only a few
+            # hundred counts, so dF/F divides by a small, uneven F0 and the dim lens edge
+            # dominates PCA-ICA. IDPS 1.9 output keeps a large baseline instead (m945:
+            # median ~1155, minimum ~990; its exact rule is not documented), so we add
+            # the input movie's mean intensity, which keeps F0 at the raw-signal scale.
+            offset = max(total / count, 1.0 - gmin)
+            log.info("  baseline: added constant %.1f (input mean; filtered min was %.1f)",
+                     offset, gmin)
             out = IsxdMovie(dst)
             mm = np.memmap(dst, dtype=np.float32, mode="r+", shape=out.shape)
             for s in range(0, out.num_times, CHUNK):
-                mm[s:s + CHUNK] -= gmin
+                mm[s:s + CHUNK] += offset
             mm.flush()
             del mm
 

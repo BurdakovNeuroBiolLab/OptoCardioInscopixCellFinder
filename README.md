@@ -1,4 +1,4 @@
-# Inscopix batch processing (Python)
+# OptoCardioInscopixCellFinder: Inscopix batch processing (Python)
 
 Processes raw Inscopix `.isxd` movies with the steps of Inscopix Data Processing (IDPS)
 1.9.x, for any number of files:
@@ -7,7 +7,7 @@ preprocess → spatial filter → motion correction (mean-image reference) → c
 to the valid area → DF/F → PCA-ICA or CNMFe → event detection → auto
 accept/reject → export.
 
-The exports are named so that `../heka_alignment`
+The exports are named so that [OptoCardioInscopixAnalysisExtractCellsAndHeartRate](https://github.com/BurdakovNeuroBiolLab/OptoCardioInscopixAnalysisExtractCellsAndHeartRate)
 (`A_Parent_Align_Heka_Pupil_Inscopix` / `plot_cellmap_and_traces`) finds them:
 copy them into the recording folder next to the HEKA and pupil files.
 

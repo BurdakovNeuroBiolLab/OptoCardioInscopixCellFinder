@@ -19,6 +19,7 @@ All files are in this folder and must stay together.
 |---|---|
 | `isx_batch_gui.py` | GUI: select `.isxd` files, set parameters, batch process |
 | `isx_batch_process.py` | Batch pipeline (command line), IDPS 1.9.x steps |
+| `isx_cnmfe_dff.py` | CNMFe only, on existing DF/F `.isxd` movies, with the same exports |
 | `isxd_numpy.py` | Reads/writes `.isxd` and re-implements the IDPS steps in NumPy/SciPy |
 | `isx_viewer.py` | Viewer for processed results: cell map, traces, cell images |
 | `cell_quality.py` | Cell likelihood score and duplicate-ROI rejection (viewer and pipeline) |
@@ -30,12 +31,17 @@ All files are in this folder and must stay together.
 | `<name>_celltrace.csv` | Cell traces (IDPS format: names row, status row, time + one column per cell) |
 | `<name>_celltrace-props.csv` | Cell props (Name, Status, ColorR/G/B, CentroidX/Y, NumComponents, Size) |
 | `<name>_cellmap.tif` | Cell map with the ROI outlines in white |
+| `<name>_cellmap-fov.tif` | The same outlines on the standard-deviation projection of the movie (whole field of view) |
 | `<name>_cellimage_C00.tif` … | One image per cell |
 | `<name>_events.csv` | Detected events |
 
 `<name>` is the movie's file name (independent mode) or the series name.
 
-Defaults are the IDPS defaults, except spatial downsampling (2).
+Defaults are the IDPS defaults, except spatial downsampling (2) and the
+CNMFe seed settings: cell diameter 11 and minimum peak-to-noise ratio 5
+(IDPS: 7 and 10). These were tuned on nVista3 test recordings at spatial
+downsampling 2, where the IDPS defaults found no cells; use 6 for a stricter
+cell set, and scale the diameter with the downsampling factor (about 22 at 1).
 
 **GUI**
 
@@ -157,6 +163,76 @@ python isx_batch_process.py --help
   results are close to, but not identical with, IDPS. No CNMFe; event sets
   are written in this code's own format (use the CSV export).
 - `auto` (default): `isx` if installed, otherwise `numpy`.
+
+**CNMFe on existing DF/F movies** (`isx_cnmfe_dff.py`)
+
+For movies already processed up to DF/F (e.g. `<rec>_video-PP-BP-MC-DFF.isxd`
+from IDPS), this runs only cell finding: 2×2 spatial binning, CNMFe, event
+detection, auto accept/reject, and the same exports as the pipeline, with
+`cnmfe` in every name (`<name>_cnmfe_celltrace.csv`,
+`<name>_cnmfe_celltrace-props.csv`, `<name>_cnmfe_cellmap.tif`, plus the cell
+set `<name>-CNMFE.isxd` and events `<name>-CNMFE-ED.isxd`; duplicate ROIs
+rejected), written next to each movie unless `-o` is given. The MATLAB scripts
+still find them, since they match on the endings.
+`<name>` is the movie's file name. A folder argument takes the `*.isxd` files
+with `DFF` in the name from the folder itself and from every mouse subfolder
+(name `m` + digits, e.g. `m945`) at any depth, so a whole experiment can be
+run at once:
+
+```
+experiment/
+    day 1/  m943/ <rec>-DFF.isxd   -> exports in experiment/day 1/m943/
+            m945/ <rec>-DFF.isxd
+    day 2/  m945/ <rec>-DFF.isxd
+```
+
+Mouse folders without a DFF movie are reported; other subfolders are ignored
+(`--recursive` searches all of them, `--mouse-pattern` changes the folder-name
+rule). `--dry-run` lists the movies and output folders without running. With
+`-o`, the day/mouse subfolders are recreated under that folder. Movies that
+already have exports are skipped unless `--overwrite`, so an interrupted run
+can be restarted; a movie that fails is reported in the summary at the end and
+the others still run. The CNMFe settings are the `Params` defaults (cell diameter 11,
+min corr 0.8, min PNR 5 at binning 2); `--min-pnr 6` gives a stricter cell set.
+The settings used are saved as `<name>_cnmfe-params.json`. Needs the IDPS
+1.9.x `isx` API; if it is not installed in the environment, the script loads
+it from the default IDPS install folder. A 28-minute nVista3 recording took
+about 30 minutes on the lab PC (32 cores).
+
+Settings at the top of the script (edit and save before running):
+
+- `AUTO_ACCEPT_REJECT`, `NUM_COMPONENTS` (1), `MIN_CELL_SIZE` (0), `MIN_SNR` (3):
+  a cell is accepted only if its ROI is one piece, it is larger than the
+  minimum size and its SNR is above `MIN_SNR`. Otherwise its status is
+  `rejected`; it stays in the exports, and `plot_cellmap_and_traces.m` draws it
+  grey with no trace. SNR comes from the detected events, so a cell with no
+  events has SNR 0 and fails any SNR test, even `MIN_SNR = 0`; set a test to
+  `None` to drop it, or `AUTO_ACCEPT_REJECT = False` to skip the step.
+- `CELLMAP_BACKGROUND` (`"standard_deviation"`): two cell maps are saved,
+  `<name>_cnmfe_cellmap.tif` (the cells only, black elsewhere) and
+  `<name>_cnmfe_cellmap-fov.tif` (the same outlines on this projection of the
+  movie, so the whole field of view shows); `"max"` or `"mean"` give other
+  projections, `None` saves only the cells-only map.
+
+`isx_batch_process.py` likewise saves `<name>_cellmap.tif` and
+`<name>_cellmap-fov.tif` (standard-deviation projection of the movie it found
+the cells in). `plot_cellmap_and_traces.m` shows the `-fov` map when there is
+one; set `showFieldOfView = false` at its top (or in a parent script) for the
+cells-only map.
+
+Started without a folder (Spyder Run/F5, or `python isx_cnmfe_dff.py`), it
+opens a folder-selection dialog, lists the movies it found and asks before
+running; progress is printed in the console and a message box reports the
+result per movie at the end.
+
+```
+python isx_cnmfe_dff.py
+python isx_cnmfe_dff.py "D:/experiment" --dry-run
+python isx_cnmfe_dff.py "D:/experiment"
+python isx_cnmfe_dff.py testData
+python isx_cnmfe_dff.py rec1-DFF.isxd rec2-DFF.isxd -o cnmfe_out --min-pnr 6
+python isx_cnmfe_dff.py --help
+```
 
 Load an `.isxd` file in Python:
 

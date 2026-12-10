@@ -105,9 +105,13 @@ TABS = [
         ("block_size", "Block size", "int", None, "Frames per block (memory use, isx backend)."),
     ]),
     ("CNMFe", [
-        ("cell_diameter", "Cell diameter (pixels)", "int", None, "Typical cell size."),
+        ("cell_diameter", "Cell diameter (pixels)", "int", None,
+         "Typical cell size in pixels of the downsampled movie. 11 fits nVista3 data at "
+         "spatial downsampling 2; scale with the downsampling factor (about 22 at 1)."),
         ("min_corr", "Minimum pixel correlation", "float", None, "Seed threshold."),
-        ("min_pnr", "Minimum peak-to-noise ratio", "float", None, "Seed threshold."),
+        ("min_pnr", "Minimum peak-to-noise ratio", "float", None,
+         "Seed threshold. The IDPS default 10 finds no cells in the lab's nVista3 data; "
+         "5 finds the visible cells, 6 is stricter (fewer vessel/lens-rim ROIs)."),
         ("bg_spatial_subsampling", "Background spatial subsampling", "int", None, ""),
         ("ring_size_factor", "Ring size factor", "float", None, "Background ring radius / cell diameter."),
         ("gaussian_kernel_size", "Gaussian kernel size", "int", None, "0 = automatic."),

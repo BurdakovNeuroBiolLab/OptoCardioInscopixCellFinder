@@ -134,9 +134,12 @@ class Params:
     auto_estimate_num_ics: bool = False
     average_cell_diameter: int = 6               # IDPS GUI default 10
     # CNMFe
-    cell_diameter: int = 7
+    # Tuned on the lab's nVista3 testData at spatial downsampling 2 (cells ~8-12 px there):
+    # diameter 8 finds almost nothing, 14 adds empty ROIs; min_pnr 10 finds 0 cells,
+    # 5 finds the visible cells (6 is stricter where vessels/lens-rim structures are picked up).
+    cell_diameter: int = 11                      # IDPS GUI default 7; for spatial ds 2 (~22 at ds 1)
     min_corr: float = 0.8
-    min_pnr: float = 10
+    min_pnr: float = 5                           # IDPS GUI default 10
     bg_spatial_subsampling: int = 2
     ring_size_factor: float = 1.4
     gaussian_kernel_size: int = 0
@@ -168,7 +171,8 @@ class Params:
     # Export
     export_time_ref: str = "start"              # 'start', 'unix' or 'tsc'
     export_cell_images: bool = True             # one .tif per cell
-    export_cell_map: bool = True                # <name>_cellmap.tif with white outlines
+    export_cell_map: bool = True                # <name>_cellmap.tif with white outlines,
+                                                # and <name>_cellmap-fov.tif on the field of view
     export_events_sparse: bool = True           # events CSV: one row per event
     export_events_amplitude: bool = True        # events CSV: amplitude (else 1)
 
@@ -493,7 +497,9 @@ def process_group(inputs: List[str], out_dir: str, name: str, P: Params,
         # movie, not on DF/F.
         src, cell_dep = mc_movies, mc_last
         cellsets = out_paths(src, out_dir, "CNMFE")
-        run_cells = lambda: isx.cnmfe(  # noqa: E731
+        # IDPS 1.9.x names it run_cnmfe; fall back to cnmfe for other API versions.
+        cnmfe_fn = getattr(isx, "run_cnmfe", None) or getattr(isx, "cnmfe")
+        run_cells = lambda: cnmfe_fn(  # noqa: E731
             input_movie_files=src, output_cell_set_files=cellsets, output_dir=out_dir,
             cell_diameter=P.cell_diameter, min_corr=P.min_corr, min_pnr=P.min_pnr,
             bg_spatial_subsampling=P.bg_spatial_subsampling,
@@ -536,6 +542,7 @@ def process_group(inputs: List[str], out_dir: str, name: str, P: Params,
     traces_csv = os.path.join(out_dir, f"{name}_celltrace.csv")
     props_csv = os.path.join(out_dir, f"{name}_celltrace-props.csv")
     cellmap_tif = os.path.join(out_dir, f"{name}_cellmap.tif")
+    cellmap_fov_tif = os.path.join(out_dir, f"{name}_cellmap-fov.tif")
     events_csv = os.path.join(out_dir, f"{name}_events.csv")
     # per-cell images: <name>_cellimage_C00.tif ... (must not end in "cellmap.tif")
     tiff_name = os.path.join(out_dir, f"{name}_cellimage.tif")
@@ -548,7 +555,11 @@ def process_group(inputs: List[str], out_dir: str, name: str, P: Params,
                                         tiff_name if P.export_cell_images else "",
                                         time_ref=P.export_time_ref, output_props_file=props_csv)
         if P.export_cell_map:
-            scale = isxd_numpy.write_cell_map(cellmap_tif, read_cell_images(cellsets[0]))
+            cell_images = read_cell_images(cellsets[0])
+            scale = isxd_numpy.write_cell_map(cellmap_tif, cell_images)
+            fov = movie_projection(src[0], out_dir)
+            if fov is not None:  # same outlines on the movie's field of view
+                isxd_numpy.write_cell_map(cellmap_fov_tif, cell_images, background=fov)
             log.info("  cell map enlarged %dx", scale)
         if have_events:
             isx.export_event_set_to_csv(events, events_csv, time_ref=P.export_time_ref,
@@ -562,6 +573,27 @@ def process_group(inputs: List[str], out_dir: str, name: str, P: Params,
     R.step("export", "export", outputs,
            [P.method] + (["events", "accept"] if have_events else []),
            "export" in steps, export, side=old_images)
+
+
+def movie_projection(movie: str, work_dir: str, stat: str = "standard_deviation"):
+    """Projection image of a movie, used as the cell map background so the whole field of
+    view shows; None (map shows only the cells) if it cannot be made."""
+    out = os.path.join(work_dir, f"_cellmap_bg_{stat}.isxd")
+    try:
+        if os.path.exists(out):
+            os.remove(out)
+        isx.project_movie(input_movie_files=movie, output_image_file=out, stat_type=stat)
+        return isx.Image.read(out).get_data()
+    except Exception as e:
+        log.warning("  cell map background: projection failed (%s); showing only the cells",
+                    " ".join(str(e).split()))
+        return None
+    finally:
+        if os.path.exists(out):
+            try:
+                os.remove(out)
+            except OSError:
+                pass
 
 
 def read_cell_images(cellset_path: str):

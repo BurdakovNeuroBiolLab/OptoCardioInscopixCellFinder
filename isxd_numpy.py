@@ -841,15 +841,23 @@ def cell_outline_masks(images):
             for img in images]
 
 
-def write_cell_map(path, images, max_width=800):
-    """IDPS-style cell map: maximum projection of the (non-negative) cell images,
-    enlarged by an integer factor, with every cell's outline drawn in white
-    (= 65535, the image maximum) on a uint16 background kept below that value."""
+def write_cell_map(path, images, max_width=800, background=None):
+    """IDPS-style cell map, enlarged by an integer factor, with every cell's outline drawn
+    in white (= 65535, the image maximum) on a uint16 background kept below that value.
+
+    The background is `background` (a 2-D image the size of the cell images, e.g. a
+    projection of the movie, so the whole field of view shows), contrast-stretched; or,
+    when it is None or a different size, the maximum projection of the cell images."""
     images = [np.nan_to_num(np.asarray(im, dtype=np.float64)) for im in images]
     h, w = images[0].shape
     scale = int(max(1, min(8, max_width // max(w, 1))))
-    bg = np.max(np.clip(np.stack(images), 0, None), axis=0) if images else np.zeros((h, w))
-    bg = bg / (bg.max() or 1) * 60000
+    if background is not None and np.shape(background) == (h, w):
+        bg = np.nan_to_num(np.asarray(background, dtype=np.float64))
+        lo, hi = np.percentile(bg, [0.5, 99.9])
+        bg = np.clip((bg - lo) / ((hi - lo) or 1), 0, 1) * 60000
+    else:
+        bg = np.max(np.clip(np.stack(images), 0, None), axis=0) if images else np.zeros((h, w))
+        bg = bg / (bg.max() or 1) * 60000
     bg = np.kron(bg, np.ones((scale, scale)))
     out = bg.astype(np.uint16)
     for m in cell_outline_masks(images):

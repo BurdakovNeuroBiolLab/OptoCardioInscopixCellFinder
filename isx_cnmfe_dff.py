@@ -327,14 +327,14 @@ class Dialogs:
         for r, (key, label, kind, value, hint) in enumerate(fields, start=2):
             ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
             if kind == "bool":
-                var = tk.BooleanVar(value=bool(value))
+                var = tk.BooleanVar(win, value=bool(value))
                 ttk.Checkbutton(frm, variable=var).grid(row=r, column=1, sticky="w")
             elif isinstance(kind, list):
-                var = tk.StringVar(value=str(value))
+                var = tk.StringVar(win, value=str(value))
                 ttk.Combobox(frm, textvariable=var, values=kind, state="readonly",
                              width=20).grid(row=r, column=1, sticky="w")
             else:
-                var = tk.StringVar(value="" if value is None else f"{value:g}"
+                var = tk.StringVar(win, value="" if value is None else f"{value:g}"
                                    if isinstance(value, float) else str(value))
                 ttk.Entry(frm, textvariable=var, width=12).grid(row=r, column=1, sticky="w")
             ttk.Label(frm, text=hint, foreground="gray").grid(row=r, column=2, sticky="w",

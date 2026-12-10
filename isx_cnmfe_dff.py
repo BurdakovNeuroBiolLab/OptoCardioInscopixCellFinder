@@ -33,8 +33,8 @@ Needs the `isx` API that ships with IDPS 1.9.x. If it is not installed in the Py
 environment, the script looks for it in the default IDPS install folder.
 
 Started without a folder (double-click, Spyder Run/F5, or `python isx_cnmfe_dff.py`), it
-opens a folder-selection dialog, shows the movies it found and asks before running; a
-message box reports the result at the end.
+opens a folder-selection dialog, then a form with the movies it found and every run
+setting, editable before pressing Run; a message box reports the result at the end.
 
 Examples
   python isx_cnmfe_dff.py                               # choose the folder in a dialog
@@ -265,7 +265,7 @@ def process(movie, out_dir, P, a):
                                         output_props_file=props)
         cell_images = pipeline.read_cell_images(cellset)
         isxd_numpy.write_cell_map(cellmap, cell_images)
-        fov = projection(src, work, CELLMAP_BACKGROUND)
+        fov = projection(src, work, a.cellmap_background)
         if fov is not None:
             isxd_numpy.write_cell_map(cellmap_fov, cell_images, background=fov)
         if P.reject_duplicates:
@@ -302,6 +302,89 @@ class Dialogs:
 
     def confirm(self, text):
         return self.messagebox.askyesno("Run CNMFe", text, parent=self.root)
+
+    def edit_settings(self, header, movies_text, fields):
+        """Form with the run settings, editable; returns {key: value}, or None if cancelled.
+
+        fields: (key, label, kind, value, hint); kind is "int", "float", "opt_int" /
+        "opt_float" (blank = None), "bool", or a list of choices."""
+        import tkinter as tk
+        from tkinter import ttk
+        win = tk.Toplevel(self.root)
+        win.title("Run CNMFe")
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        frm = ttk.Frame(win, padding=12)
+        frm.grid(sticky="nsew")
+        ttk.Label(frm, text=header, font=("TkDefaultFont", 10, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        box = tk.Text(frm, height=min(8, max(2, movies_text.count("\n") + 1)), width=70,
+                      relief="sunken", borderwidth=1)
+        box.insert("1.0", movies_text)
+        box.configure(state="disabled")
+        box.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 10))
+        widgets = {}
+        for r, (key, label, kind, value, hint) in enumerate(fields, start=2):
+            ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
+            if kind == "bool":
+                var = tk.BooleanVar(value=bool(value))
+                ttk.Checkbutton(frm, variable=var).grid(row=r, column=1, sticky="w")
+            elif isinstance(kind, list):
+                var = tk.StringVar(value=str(value))
+                ttk.Combobox(frm, textvariable=var, values=kind, state="readonly",
+                             width=20).grid(row=r, column=1, sticky="w")
+            else:
+                var = tk.StringVar(value="" if value is None else f"{value:g}"
+                                   if isinstance(value, float) else str(value))
+                ttk.Entry(frm, textvariable=var, width=12).grid(row=r, column=1, sticky="w")
+            ttk.Label(frm, text=hint, foreground="gray").grid(row=r, column=2, sticky="w",
+                                                              padx=(8, 0))
+            widgets[key] = (label, kind, var)
+        result = {}
+
+        def parse():
+            out = {}
+            for key, (label, kind, var) in widgets.items():
+                v = var.get()
+                if kind == "bool" or isinstance(kind, list):
+                    out[key] = v
+                    continue
+                v = v.strip()
+                if not v and kind.startswith("opt_"):
+                    out[key] = None
+                    continue
+                try:
+                    out[key] = int(v) if kind.endswith("int") else float(v)
+                except ValueError:
+                    raise ValueError(f"{label}: '{v}' is not a "
+                                     f"{'whole ' if kind.endswith('int') else ''}number"
+                                     + (" (leave it empty for no test)"
+                                        if kind.startswith("opt_") else ""))
+            return out
+
+        def ok():
+            try:
+                result.update(parse())
+            except ValueError as e:
+                self.messagebox.showerror("Run CNMFe", str(e), parent=win)
+                return
+            win.destroy()
+
+        def cancel():
+            result.clear()
+            win.destroy()
+
+        btns = ttk.Frame(frm)
+        btns.grid(row=len(fields) + 2, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        ttk.Button(btns, text="Run", command=ok).pack(side="left", padx=4)
+        ttk.Button(btns, text="Cancel", command=cancel).pack(side="left")
+        win.bind("<Return>", lambda e: ok())
+        win.bind("<Escape>", lambda e: cancel())
+        win.protocol("WM_DELETE_WINDOW", cancel)
+        win.grab_set()
+        win.focus_force()
+        self.root.wait_window(win)
+        return result or None
 
     def info(self, text, error=False):
         (self.messagebox.showerror if error else self.messagebox.showinfo)(
@@ -363,6 +446,7 @@ def main(argv=None):
         if getattr(a, opt) is not None:
             setattr(P, attr, getattr(a, opt))
     P.num_threads = a.num_threads
+    a.cellmap_background = CELLMAP_BACKGROUND
     if a.no_duplicate_rejection:
         P.reject_duplicates = False
 
@@ -381,6 +465,59 @@ def main(argv=None):
     finally:
         if ui:
             ui.close()
+
+
+ACCEPT_TESTS = (("# Comps", "=", "num_components"), ("Cell Size", ">", "min_cell_size"),
+                ("SNR", ">", "min_snr"))
+BACKGROUNDS = ["standard_deviation", "max", "mean", "none"]
+
+
+def ask_settings(ui, a, P, movies, lines):
+    """Show the movies and the settings in an editable form; apply the edits to P and a.
+    Returns False if cancelled."""
+    current = {m: v for m, o, v in P.accept_filters}
+    auto = bool(P.accept_filters)
+    module = {"num_components": NUM_COMPONENTS, "min_cell_size": MIN_CELL_SIZE,
+              "min_snr": MIN_SNR}
+    # With auto accept/reject off, the boxes show the script's values to start from.
+    tests = {key: (current.get(m) if auto else module[key]) for m, _, key in ACCEPT_TESTS}
+    as_int = lambda v: None if v is None else int(v)  # noqa: E731
+    fields = [
+        ("spatial_ds", "Spatial binning", "int", P.spatial_downsample_factor, "1 = none"),
+        ("cell_diameter", "Cell diameter (px)", "int", P.cell_diameter,
+         "of the binned movie; about 11 at binning 2, 22 at 1"),
+        ("min_corr", "Min corr", "float", float(P.min_corr), "seed correlation threshold"),
+        ("min_pnr", "Min PNR", "float", float(P.min_pnr), "seed peak-to-noise; higher = fewer cells"),
+        ("merge_threshold", "Merge threshold", "float", float(P.merge_threshold), ""),
+        ("num_threads", "Threads", "int", P.num_threads, "lower (e.g. 6) if a long movie runs out of memory"),
+        ("auto", "Auto accept/reject", "bool", auto, "untick: no cell is rejected by this step"),
+        ("num_components", "  # components =", "opt_int", as_int(tests["num_components"]),
+         "empty = no test"),
+        ("min_cell_size", "  Cell size >", "opt_float", tests["min_cell_size"], "empty = no test"),
+        ("min_snr", "  SNR >", "opt_float", tests["min_snr"],
+         "empty = no test (cells without events have SNR 0)"),
+        ("reject_duplicates", "Reject duplicate ROIs", "bool", P.reject_duplicates, ""),
+        ("background", "Field-of-view cell map", BACKGROUNDS, a.cellmap_background or "none",
+         "projection behind the -fov map; none = no -fov map"),
+        ("overwrite", "Overwrite existing exports", "bool", a.overwrite,
+         "redo movies marked [exports exist]"),
+    ]
+    v = ui.edit_settings(f"Run CNMFe on {len(movies)} DFF movie(s):", "\n".join(lines), fields)
+    if v is None:
+        return False
+    if v["spatial_ds"] < 1 or v["cell_diameter"] < 1 or v["num_threads"] < 1:
+        ui.info("Spatial binning, cell diameter and threads must be 1 or more.", error=True)
+        return ask_settings(ui, a, P, movies, lines)
+    P.spatial_downsample_factor = v["spatial_ds"]
+    P.cell_diameter, P.min_corr, P.min_pnr = v["cell_diameter"], v["min_corr"], v["min_pnr"]
+    P.merge_threshold, P.num_threads = v["merge_threshold"], v["num_threads"]
+    other = [f for f in P.accept_filters if f[0] not in {m for m, _, _ in ACCEPT_TESTS}]
+    P.accept_filters = ([(m, o, v[key]) for m, o, key in ACCEPT_TESTS if v[key] is not None]
+                        + other) if v["auto"] else []
+    P.reject_duplicates = bool(v["reject_duplicates"])
+    a.cellmap_background = None if v["background"] == "none" else v["background"]
+    a.overwrite = bool(v["overwrite"])
+    return True
 
 
 def run(a, P, ui=None):
@@ -405,7 +542,7 @@ def run(a, P, ui=None):
     for f, base in movies:
         out = out_dir_for(f, base, a.out_dir)
         done = all(os.path.exists(x) for x in export_paths(f, out))
-        tag = "  [exports exist, skipped]" if done and not a.overwrite else ""
+        tag = "  [exports exist]" if done else ""
         log.info("  %s%s", label(f, base), tag)
         lines.append(os.path.relpath(os.path.dirname(f), os.path.dirname(base)) + tag)
         if a.dry_run:
@@ -414,15 +551,11 @@ def run(a, P, ui=None):
         if ui:
             ui.info(f"{len(movies)} DFF movie(s) found:\n\n" + short_list(lines))
         return
-    if ui and not ui.confirm(
-            f"Run CNMFe on {len(movies)} DFF movie(s)?\n\n" + short_list(lines) +
-            f"\n\nSettings: cell diameter {P.cell_diameter}, min corr {P.min_corr:g}, "
-            f"min PNR {P.min_pnr:g}, spatial binning {P.spatial_downsample_factor}.\n"
-            "Auto accept/reject: " + (", ".join(f"{m} {o} {v:g}" for m, o, v in P.accept_filters)
-                                      or "off") + ".\n"
-            "About 30 min per 30-min recording. Progress is shown in the console."):
+    if ui and not ask_settings(ui, a, P, movies, lines):
         log.info("Cancelled.")
         return
+    log.info("Auto accept/reject: %s", ", ".join(f"{m} {o} {v:g}" for m, o, v in P.accept_filters)
+             or "off")
     log.info("CNMFe: cell_diameter=%d min_corr=%g min_pnr=%g spatial binning %d", P.cell_diameter,
              P.min_corr, P.min_pnr, P.spatial_downsample_factor)
 

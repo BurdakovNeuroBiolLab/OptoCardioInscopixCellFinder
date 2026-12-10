@@ -221,8 +221,10 @@ one; set `showFieldOfView = false` at its top (or in a parent script) for the
 cells-only map.
 
 Started without a folder (Spyder Run/F5, or `python isx_cnmfe_dff.py`), it
-opens a folder-selection dialog, lists the movies it found and asks before
-running; progress is printed in the console and a message box reports the
+opens a folder-selection dialog, then a form listing the movies it found with
+every run setting editable (binning, cell diameter, min corr, min PNR, merge
+threshold, threads, the auto accept/reject tests, duplicate rejection, the
+field-of-view map and overwrite); Run starts with those values, Cancel stops; progress is printed in the console and a message box reports the
 result per movie at the end.
 
 ```
